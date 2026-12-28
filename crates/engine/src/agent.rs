@@ -18,8 +18,8 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_steps: 30,
-            max_tokens: 1_500_000,
+            max_steps: 20,
+            max_tokens: 600_000,
             revisions: 1,
         }
     }
@@ -251,7 +251,8 @@ impl Agent<'_> {
         }
     }
 
-    async fn check(&self, mut s: Submission, usage: &mut Usage) -> Answer {
+    async fn check(&self, mut s: Submission, draft: Option<&Answer>, usage: &mut Usage) -> Answer {
+        let earlier = draft.map_or(&[][..], |d| &d.claims);
         // Keep each section together, in the order sections first appear.
         let order: Vec<String> = s.claims.iter().map(|c| c.section.clone()).collect();
         s.claims
@@ -269,7 +270,7 @@ impl Agent<'_> {
             "check",
             format!("Checking {n} claim{}", if n == 1 { "" } else { "s" }),
         );
-        let (claims, u) = verify::check_all(self.library, self.checker, s.claims).await;
+        let (claims, u) = verify::check_all(self.library, self.checker, s.claims, earlier).await;
         *usage += u;
         let (summary_ok, summary_reason, u) =
             verify::check_summary(self.checker, &s.answer, &claims).await;
@@ -344,7 +345,7 @@ impl Agent<'_> {
             match reply.stop {
                 Stop::Refused => {
                     return draft.ok_or(RunError::Other(
-                        "Claude declined to answer this one.".into(),
+                        "The model declined to answer this one.".into(),
                     ));
                 }
                 Stop::Length => {
@@ -398,7 +399,7 @@ impl Agent<'_> {
                     match serde_json::from_value::<Submission>(input) {
                         Err(e) => Err(format!("Bad input: {e}")),
                         Ok(s) => {
-                            let answer = self.check(s, &mut usage).await;
+                            let answer = self.check(s, draft.as_ref(), &mut usage).await;
                             (self.emit)(Event::Usage {
                                 total: usage.total(),
                             });

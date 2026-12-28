@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router, middleware};
 use engine::agent::{Event, to_text};
-use engine::anthropic::Claude;
+use engine::gemini::Gemini;
 use engine::model::ModelError;
 use futures::Stream;
 use serde::Deserialize;
@@ -16,12 +16,16 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 use tower_http::services::ServeDir;
 
-const MODELS: [(&str, &str); 3] = [
-    ("claude-sonnet-5-6", "Claude Sonnet 5.6"),
-    ("claude-opus-5-6", "Claude Opus 5.6"),
-    ("claude-haiku-5-5", "Claude Haiku 5.5"),
+// Only models with a free tier: https://ai.google.dev/gemini-api/docs/pricing
+const MODELS: [(&str, &str); 4] = [
+    ("gemini-helium", "Gemini Helium"),
+    ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+    ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+    ("gemini-3.6-flash", "Gemini 3.6 Flash"),
 ];
-const CHECKER: &str = "claude-haiku-5-5";
+/// Never one of the models above, so nothing checks its own work and the
+/// checks have a quota of their own.
+const CHECKER: &str = "gemini-3.5-flash-lite";
 const MAX_UPLOAD: usize = 60 * 1024 * 1024;
 
 pub struct ApiError(StatusCode, String);
@@ -76,7 +80,7 @@ pub fn router(app: Shared, web: &str) -> Router {
 }
 
 fn key_path(app: &Shared) -> std::path::PathBuf {
-    app.data.join("anthropic-key")
+    app.data.join("gemini-key")
 }
 
 fn key(app: &Shared) -> Option<String> {
@@ -114,18 +118,18 @@ struct KeyBody {
 
 async fn set_key(State(app): State<Shared>, Json(b): Json<KeyBody>) -> Res {
     if app.env_key.is_some() {
-        return Err(bad("The key is set by ANTHROPIC_API_KEY. Change it there."));
+        return Err(bad("The key is set by GEMINI_API_KEY. Change it there."));
     }
     let k = b.key.trim();
     if k.is_empty() || !k.chars().all(|c| c.is_ascii_graphic()) {
         return Err(bad("That doesn't look like an API key."));
     }
-    Claude::new(k, MODELS[0].0, &app.base_url)
+    Gemini::new(k, MODELS[0].0, &app.base_url)
         .check_key()
         .await
         .map_err(|e| {
             bad(match e {
-                ModelError::BadKey => "Anthropic didn't accept that key.".to_string(),
+                ModelError::BadKey => "Google didn't accept that key.".to_string(),
                 e => e.to_string(),
             })
         })?;
@@ -284,7 +288,7 @@ async fn start_run(State(app): State<Shared>, Path(id): Path<i64>, Json(b): Json
             .title
             .clone();
     }
-    let key = key(&app).ok_or_else(|| bad("Add your Claude API key in Settings first."))?;
+    let key = key(&app).ok_or_else(|| bad("Add your Gemini API key in Settings first."))?;
     if app.runs.busy(id) {
         return Err(ApiError(
             StatusCode::CONFLICT,

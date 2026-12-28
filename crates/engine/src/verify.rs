@@ -12,7 +12,8 @@ use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-const PARALLEL_CHECKS: usize = 5;
+/// Low, because the free tier allows few requests a minute.
+const PARALLEL_CHECKS: usize = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Evidence {
@@ -145,6 +146,7 @@ pub async fn check_claim(
     lib: &dyn Library,
     checker: &dyn Model,
     claim: Claim,
+    earlier: &[CheckedClaim],
 ) -> (CheckedClaim, Usage) {
     let mut out = CheckedClaim {
         section: claim.section,
@@ -183,6 +185,17 @@ pub async fn check_claim(
         out.reason = "The quote isn't in the document.".into();
         return (out, Usage::default());
     }
+    // On a second try most claims come back unchanged. The checker already
+    // judged those on the same words, quotes and pages, so don't ask again.
+    if let Some(c) = earlier.iter().find(|c| {
+        c.text == out.text
+            && c.evidence == out.evidence
+            && matches!(c.status, Status::Verified | Status::NotSupported)
+    }) {
+        out.status = c.status;
+        out.reason = c.reason.clone();
+        return (out, Usage::default());
+    }
     source += "Passages the claim relies on:\n";
     for e in &out.evidence {
         source += &format!("- page {}: \"{}\"\n", e.page, e.quote);
@@ -200,9 +213,10 @@ pub async fn check_all(
     lib: &dyn Library,
     checker: &dyn Model,
     claims: Vec<Claim>,
+    earlier: &[CheckedClaim],
 ) -> (Vec<CheckedClaim>, Usage) {
     let results: Vec<_> = stream::iter(claims)
-        .map(|c| check_claim(lib, checker, c))
+        .map(|c| check_claim(lib, checker, c, earlier))
         .buffered(PARALLEL_CHECKS)
         .collect()
         .await;

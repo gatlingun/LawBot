@@ -13,6 +13,7 @@ let selected: { run: number; claim: number } | null = null;
 let workflow: string | null = null;
 let unfollow: (() => void) | null = null;
 const openSteps = new Set<number>();
+const FREE_TIER = "On the free tier, Google may use what the agent reads to improve its products, and people may review it. Don’t add confidential or personal documents.";
 
 const docPane = h("section", { class: "doc-pane", "aria-label": "Document" });
 const chat = h("div", { class: "chat" });
@@ -55,13 +56,13 @@ function drawHeader() {
       h("option", { value: "new" }, "New project")),
     h("span", { class: "pack" }, `${state.pack.title} pack`),
     h("span", { class: "grow" }),
-    h("span", { class: "where" }, "Pages it reads go to the Claude API"),
+    h("span", { class: "where" }, "Pages it reads go to Google"),
     h("button", { type: "button", onclick: settings }, state.key === "none" ? "Add API key" : "Settings"),
   );
 }
 
 function settings() {
-  const key = h("input", { id: "key", type: "password", autocomplete: "off", placeholder: state.key === "saved" ? "A key is saved" : "sk-ant-..." });
+  const key = h("input", { id: "key", type: "password", autocomplete: "off", placeholder: state.key === "saved" ? "A key is saved" : "Paste your key" });
   const note = h("p", { class: "note", role: "status" });
   const save = async (e: Event) => {
     e.preventDefault();
@@ -74,18 +75,19 @@ function settings() {
   };
   const d = dialog("Settings",
     h("form", { onsubmit: save },
-      h("label", { for: "key" }, "Claude API key"),
+      h("label", { for: "key" }, "Gemini API key"),
       state.key === "env"
-        ? h("p", { class: "note" }, "Set by the ANTHROPIC_API_KEY variable.")
+        ? h("p", { class: "note" }, "Set by the GEMINI_API_KEY variable.")
         : h("div", { class: "row" }, key, h("button", { class: "primary", type: "submit" }, "Save")),
       note,
-      h("p", { class: "note" }, "A key comes from the Claude Console and is billed there, apart from a Claude subscription. It stays on this machine."),
+      h("p", { class: "note" }, "Get a free key from ", h("a", { href: "https://aistudio.google.com/apikey", target: "_blank", rel: "noreferrer" }, "Google AI Studio"), ". The key stays on this machine."),
+      h("p", { class: "warn" }, FREE_TIER),
       state.key === "saved" && h("button", { class: "quiet", type: "button", onclick: act(async () => { await call("DELETE", "/key"); await reload(); d.close(); }) }, "Remove saved key")),
     h("label", { for: "model" }, "Model"),
     h("select", { id: "model", onchange: (e: Event) => act(async () => { await call("PUT", "/model", { model: (e.target as HTMLSelectElement).value }); await reload(); })() },
       ...state.models.map((m) => h("option", { value: m.id, selected: m.id === state.model }, m.name)),
       h("option", { disabled: true }, "Local model (coming later)")),
-    h("p", { class: "note" }, "Claims are checked separately by Claude Haiku 5.5."),
+    h("p", { class: "note" }, "Claims are checked separately by Gemini 3.5 Flash-Lite."),
     project && h("button", {
       class: "danger", type: "button",
       onclick: act(async () => {
@@ -190,6 +192,7 @@ function drawDoc(scroll = false) {
     docPane.replaceChildren(file, h("div", { class: "empty" },
       h("h1", {}, "Add the documents to work from"),
       h("p", {}, "Drop PDF, TXT or MD files here. The agent only uses what’s in this project."),
+      h("p", { class: "warn" }, FREE_TIER),
       h("button", { class: "primary", type: "button", onclick: () => file.click() }, "Choose files")));
     return;
   }

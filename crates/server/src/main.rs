@@ -41,8 +41,8 @@ async fn main() -> anyhow::Result<()> {
         pack: engine::pack::Pack::load(&PathBuf::from(env("PACK_DIR", "packs/law")))?,
         runs: Default::default(),
         data,
-        base_url: env("ANTHROPIC_BASE_URL", engine::anthropic::DEFAULT_BASE_URL),
-        env_key: Some(env("ANTHROPIC_API_KEY", "")).filter(|k| !k.is_empty()),
+        base_url: env("GEMINI_BASE_URL", engine::gemini::DEFAULT_BASE_URL),
+        env_key: Some(env("GEMINI_API_KEY", "")).filter(|k| !k.is_empty()),
     });
     let router = api::router(app, &env("WEB_DIR", "web/dist"));
     // Loopback unless told otherwise. The Docker image sets 0.0.0.0 inside the

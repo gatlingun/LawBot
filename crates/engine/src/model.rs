@@ -21,7 +21,7 @@ pub enum Block {
         content: String,
         is_error: bool,
     },
-    /// Provider-specific content, such as thinking, that must go back unchanged.
+    /// Provider-specific content, such as thought signatures, that must go back unchanged.
     Opaque(Value),
 }
 
@@ -113,10 +113,12 @@ impl Reply {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
-    #[error("Anthropic rejected the API key. Check it in Settings.")]
+    #[error("Google rejected the API key. Check it in Settings.")]
     BadKey,
-    #[error("The API account has no credit left, or billing needs attention: {0}")]
-    Billing(String),
+    #[error(
+        "Today's free Gemini quota for this model is used up. It resets at midnight Pacific time. Each model has its own quota, so you can also pick another in Settings."
+    )]
+    DailyLimit,
     #[error("The API is rate limiting or overloaded. Wait a minute and try again.")]
     Busy,
     #[error("Couldn't reach the model: {0}")]

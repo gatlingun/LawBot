@@ -221,3 +221,56 @@ async fn stops_at_the_step_limit() {
     assert!(e.to_string().contains("step limit"));
     assert!(format!("{:?}", m.seen.lock().unwrap()[5].messages).contains("out of room"));
 }
+
+#[tokio::test]
+async fn only_an_identical_claim_keeps_its_verdict_on_the_second_try() {
+    let same = || claim("The release fails.", 4, "This one does not");
+    let quote = "The mechanic admitted";
+    let m = Script::new(vec![
+        submit(json!([same(), claim("He skipped the test.", 5, quote)])),
+        // The second claim now says something else on the same evidence.
+        submit(json!([same(), claim("He was fired.", 5, quote)])),
+    ]);
+    // First try: one passes, one fails, and the summary fails. Second try: the
+    // changed claim and the summary are asked about again, the same one isn't.
+    let c = Script::new(vec![
+        verdict(true),
+        verdict(false),
+        verdict(false),
+        verdict(false),
+        verdict(true),
+    ]);
+    let a = run(&m, &c).await.unwrap();
+    assert_eq!(a.claims[0].status, Status::Verified);
+    assert_eq!(a.claims[1].status, Status::NotSupported);
+    let seen = c.seen.lock().unwrap();
+    assert_eq!(seen.len(), 5);
+    assert!(format!("{:?}", seen[3].messages).contains("He was fired."));
+}
+
+#[tokio::test]
+async fn a_new_quote_or_a_failed_check_is_asked_about_again() {
+    let m = Script::new(vec![
+        submit(json!([
+            claim("The release fails.", 4, "This one does not"),
+            claim("He skipped the test.", 5, "The mechanic admitted"),
+            claim("Fails.", 5, "invented words"),
+        ])),
+        submit(json!([
+            claim("The release fails.", 4, "A release must say plainly"),
+            claim("He skipped the test.", 5, "The mechanic admitted"),
+        ])),
+    ]);
+    // The first verdict was a yes, but for a different quote. The second never
+    // came. Neither may carry over, so both end up flagged.
+    let c = Script::new(vec![
+        verdict(true),
+        Err(ModelError::Busy),
+        verdict(true),
+        verdict(false),
+        verdict(false),
+    ]);
+    let a = run(&m, &c).await.unwrap();
+    assert_eq!(a.claims[0].status, Status::NotSupported);
+    assert_eq!(a.claims[1].status, Status::NotSupported);
+}

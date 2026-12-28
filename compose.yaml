@@ -6,7 +6,7 @@ services:
       - "127.0.0.1:4180:4180"
     environment:
       # Optional. Leave it unset to add a key in Settings instead.
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     volumes:
       - data:/data
     read_only: true

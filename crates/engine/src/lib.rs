@@ -1,6 +1,6 @@
 //! The agent engine. It knows nothing about HTTP routes or the database.
 pub mod agent;
-pub mod anthropic;
+pub mod gemini;
 pub mod library;
 pub mod local;
 pub mod model;

@@ -4,7 +4,7 @@ Ask questions about legal documents and check every answer against its source. T
 
 ## Run it
 
-You need Docker and a [Claude API key](https://platform.claude.com).
+You need Docker and a free [Gemini API key](https://aistudio.google.com/apikey). Creating one takes a Google account and no payment details.
 
 ```sh
 docker compose up --build
@@ -12,12 +12,19 @@ docker compose up --build
 
 Open http://localhost:4180, choose **Add API key**, then add a PDF, TXT or MD file. The first build takes several minutes. `samples/harlow-v-finch.pdf` is a made-up case to try.
 
-A Claude subscription can't be used to sign in to this app. It needs an API key, which is billed through the Claude Console.
+### The free tier
+
+- **Don't add confidential or personal documents.** On the free tier, Google uses what you send, and the replies, to improve its products, and people may review it. [Google's terms](https://ai.google.dev/gemini-api/terms) say not to submit sensitive, confidential or personal information. Client files don't belong here.
+- Google limits requests per minute and per day, and shows your numbers in [AI Studio](https://aistudio.google.com/rate-limit). LawBot waits out the per-minute limit and tells you when the daily one is used up. Daily limits reset at midnight Pacific time.
+- Each model has its own quota, so when one runs out you can pick another in Settings. Every model listed there has a free tier.
+- One question takes several requests: a few to read, then one for each claim and one for the summary.
+- If billing is turned on for the key's Google Cloud project, usage is charged. Use a project without billing to stay free.
+- The terms differ in the EEA, Switzerland and the UK. Read them before you offer this app to people there.
 
 ## What "verified" means
 
 1. Code looks for the quoted words in the document. A quote that isn't there is flagged.
-2. A separate, smaller Claude model reads the page beside the claim and decides whether the page supports it. It doesn't see how the agent got there.
+2. A separate, smaller Gemini model reads the page beside the claim and decides whether the page supports it. It doesn't see how the agent got there.
 
 A claim is verified only if both pass. Failed claims go back to the agent once to fix. The summary is checked against the verified claims.
 
@@ -25,7 +32,7 @@ The second step is a model's judgment and can be wrong. Read the passage before 
 
 ## Privacy
 
-Documents, answers and the key are stored in a Docker volume on your machine. Pages the agent reads are sent to the Claude API. The app has no login and only accepts connections from your own computer.
+Documents, answers and the key are stored in a Docker volume on your machine. Pages the agent reads are sent to Google, on the terms described above. The app has no login and only accepts connections from your own computer.
 
 To delete everything: `docker compose down --volumes`.
 
@@ -42,8 +49,8 @@ cargo test
 To work without a key, run the stand-in API. It has scripted answers for the sample case only.
 
 ```sh
-node dev/fake-claude.mjs
-ANTHROPIC_BASE_URL=http://127.0.0.1:4199 ANTHROPIC_API_KEY=fake DATA_DIR=/tmp/lawbot cargo run
+node dev/fake-gemini.mjs
+GEMINI_BASE_URL=http://127.0.0.1:4199 GEMINI_API_KEY=fake DATA_DIR=/tmp/lawbot cargo run
 ```
 
 See [SPEC.md](SPEC.md) for the design and what comes next.

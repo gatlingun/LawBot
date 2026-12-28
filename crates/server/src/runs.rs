@@ -3,7 +3,7 @@
 use crate::Shared;
 use crate::db::ProjectLibrary;
 use engine::agent::{self, Agent, Event, Limits, Turn};
-use engine::anthropic::Claude;
+use engine::gemini::{Gemini, Notice};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -94,8 +94,17 @@ pub fn start(app: &Shared, s: Start) -> anyhow::Result<i64> {
         let work = {
             let (app, live) = (app.clone(), live.clone());
             async move {
-                let model = Claude::new(&s.key, &s.model, &app.base_url);
-                let checker = Claude::new(&s.key, &s.checker, &app.base_url);
+                let notice: Notice = {
+                    let live = live.clone();
+                    Arc::new(move |text| {
+                        live.push(Event::Step {
+                            kind: "wait".into(),
+                            text,
+                        })
+                    })
+                };
+                let model = Gemini::new(&s.key, &s.model, &app.base_url).on_wait(notice.clone());
+                let checker = Gemini::new(&s.key, &s.checker, &app.base_url).on_wait(notice);
                 let library = ProjectLibrary {
                     db: app.db.clone(),
                     project: s.project,
