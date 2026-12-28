@@ -1,0 +1,21 @@
+id = "law"
+title = "Law"
+instructions = "instructions.md"
+
+[[workflows]]
+id = "brief"
+title = "Brief a case"
+hint = "Name the case, or leave blank if there's only one"
+prompt = "workflows/brief.md"
+
+[[workflows]]
+id = "compare"
+title = "Compare cases"
+hint = "Which cases, and on what issue?"
+prompt = "workflows/compare.md"
+
+[[workflows]]
+id = "other-side"
+title = "Argue the other side"
+hint = "What position should it argue against?"
+prompt = "workflows/other-side.md"

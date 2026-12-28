@@ -1,0 +1,18 @@
+services:
+  lawbot:
+    build: .
+    ports:
+      # Keep 127.0.0.1. There is no login, so the app must not be on the network.
+      - "127.0.0.1:4180:4180"
+    environment:
+      # Optional. Leave it unset to add a key in Settings instead.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+volumes:
+  data:
