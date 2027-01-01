@@ -23,8 +23,8 @@ Open http://localhost:4180, choose **Add API key**, then add a PDF, TXT or MD fi
 
 ## What "verified" means
 
-1. Code looks for the quoted words in the document. A quote that isn't there is flagged.
-2. A separate, smaller Gemini model reads the page beside the claim and decides whether the page supports it. It doesn't see how the agent got there.
+1. Code looks for the quoted words in the document. A quote that isn't there, or is too short to show anything, is flagged.
+2. A separate, smaller Gemini model reads the page, and those around it, beside the claim and decides whether the page supports it. It doesn't see how the agent got there.
 
 A claim is verified only if both pass. Failed claims go back to the agent once to fix. The summary is checked against the verified claims.
 
@@ -35,6 +35,20 @@ The second step is a model's judgment and can be wrong. Read the passage before 
 Documents, answers and the key are stored in a Docker volume on your machine. Pages the agent reads are sent to Google, on the terms described above. The app has no login and only accepts connections from your own computer.
 
 To delete everything: `docker compose down --volumes`.
+
+## Logs
+
+```sh
+docker compose logs -f
+```
+
+The log shows each run's model calls, tool calls, checks, tokens and timings, plus imports, changes and failed requests. Lines from a run start with its id and project. It never holds questions, document text, file names or the API key.
+
+For more detail, including page loads and each step:
+
+```sh
+RUST_LOG=info,engine=debug,lawbot=debug,pdf_extract=error,lopdf=error docker compose up
+```
 
 ## Develop
 

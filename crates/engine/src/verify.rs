@@ -2,6 +2,7 @@
 //! 1. Code finds every quote on its page.
 //! 2. A small model, in a separate call, reads the claim beside the page and
 //!    says whether the text supports it. It never sees the agent's reasoning.
+//!    Pages around the cited one come along, to show who is speaking.
 //!
 //! Only a claim that passes both is verified. Any failure, including a failed
 //! check, leaves the claim flagged.
@@ -14,6 +15,10 @@ use serde_json::json;
 
 /// Low, because the free tier allows few requests a minute.
 const PARALLEL_CHECKS: usize = 2;
+/// Pages sent around each cited page. More before than after, because a heading
+/// such as "dissenting" comes first.
+const PAGES_BEFORE: i64 = 2;
+const PAGES_AFTER: i64 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Evidence {
@@ -34,6 +39,7 @@ pub struct CheckedEvidence {
     pub document_id: i64,
     pub document: String,
     pub page: i64,
+    /// The page's own words when found, otherwise the agent's.
     pub quote: String,
     pub found: bool,
     /// UTF-16 offsets into the page, which is how browsers count.
@@ -86,6 +92,10 @@ fn locate(lib: &dyn Library, e: &Evidence) -> anyhow::Result<CheckedEvidence> {
     for p in &pages {
         if let Some(s) = quote::find(&p.text, &e.quote) {
             out.found = true;
+            out.quote = p.text[s.start..s.end]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             out.page = p.number;
             out.start = utf16(&p.text[..s.start]);
             out.end = out.start + utf16(&p.text[s.start..s.end]);
@@ -98,6 +108,7 @@ fn locate(lib: &dyn Library, e: &Evidence) -> anyhow::Result<CheckedEvidence> {
 const CHECKER: &str = "You check whether source text supports a claim. You are strict and literal.
 
 Say supported only if every part of the claim follows from the source text you are given.
+- Pages marked <context> only show who is speaking and what a cited page belongs to. The support itself must be on a cited <page>, if there are any.
 - Do not use outside knowledge, even if you know the claim is true.
 - The claim may paraphrase. It may not add facts, widen a rule, or drop a limit that changes the meaning.
 - Watch who is speaking. A party's argument, a dissent and the court's holding are different things.
@@ -112,12 +123,23 @@ struct Verdict {
     reason: String,
 }
 
-/// Asks the small model one yes or no question.
+/// Keeps text from closing or opening a tag in the prompt. Documents are
+/// untrusted, and one could hold "</source>" and a claim of its own.
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Asks the small model one yes or no question. `source` is prompt text, so
+/// whatever came from a document or the agent must already be escaped in it.
 async fn ask(checker: &dyn Model, claim: &str, source: &str) -> (Result<Verdict, String>, Usage) {
     let req = Request {
         system: CHECKER.into(),
         messages: vec![Message::user(format!(
-            "<source>\n{source}\n</source>\n\n<claim>\n{claim}\n</claim>"
+            "<source>\n{source}\n</source>\n\n<claim>\n{}\n</claim>",
+            escape(claim)
         ))],
         tools: vec![],
         json_schema: Some(json!({
@@ -142,6 +164,44 @@ async fn ask(checker: &dyn Model, claim: &str, source: &str) -> (Result<Verdict,
     }
 }
 
+/// The cited pages, the pages around them, and the passages relied on.
+fn source_for(lib: &dyn Library, evidence: &[CheckedEvidence]) -> anyhow::Result<String> {
+    let cited = |doc: i64, page: i64| {
+        evidence
+            .iter()
+            .any(|e| (e.document_id, e.page) == (doc, page))
+    };
+    let mut seen = vec![];
+    let (mut pages, mut context, mut passages) = (String::new(), String::new(), String::new());
+    for e in evidence {
+        let name = escape(&e.document);
+        for p in lib.pages(e.document_id, e.page - PAGES_BEFORE, e.page + PAGES_AFTER)? {
+            if seen.contains(&(e.document_id, p.number)) {
+                continue;
+            }
+            seen.push((e.document_id, p.number));
+            let (out, tag) = if cited(e.document_id, p.number) {
+                (&mut pages, "page")
+            } else {
+                (&mut context, "context")
+            };
+            *out += &format!(
+                "<{tag} document=\"{name}\" number=\"{}\">\n{}\n</{tag}>\n",
+                p.number,
+                escape(&p.text)
+            );
+        }
+        passages += &format!(
+            "<passage document=\"{name}\" number=\"{}\">{}</passage>\n",
+            e.page,
+            escape(&e.quote)
+        );
+    }
+    Ok(format!(
+        "{context}{pages}Passages the claim relies on:\n{passages}"
+    ))
+}
+
 pub async fn check_claim(
     lib: &dyn Library,
     checker: &dyn Model,
@@ -158,31 +218,26 @@ pub async fn check_claim(
     if claim.evidence.is_empty() {
         return (out, Usage::default());
     }
-    let mut source = String::new();
-    let mut seen = vec![];
+    let unreadable = |mut out: CheckedClaim, err: anyhow::Error| {
+        tracing::error!("reading evidence failed: {err:#}");
+        out.status = Status::CheckFailed;
+        out.reason = "The source couldn't be read.".into();
+        (out, Usage::default())
+    };
     for e in &claim.evidence {
-        let found = locate(lib, e).and_then(|c| {
-            if c.found && !seen.contains(&(c.document_id, c.page)) {
-                seen.push((c.document_id, c.page));
-                for p in lib.pages(c.document_id, c.page, c.page)? {
-                    source += &format!("[{}, page {}]\n{}\n\n", c.document, p.number, p.text);
-                }
-            }
-            Ok(c)
-        });
-        match found {
+        match locate(lib, e) {
             Ok(c) => out.evidence.push(c),
-            Err(err) => {
-                tracing::error!("reading evidence failed: {err:#}");
-                out.status = Status::CheckFailed;
-                out.reason = "The source couldn't be read.".into();
-                return (out, Usage::default());
-            }
+            Err(err) => return unreadable(out, err),
         }
     }
-    if out.evidence.iter().any(|e| !e.found) {
+    if let Some(e) = out.evidence.iter().find(|e| !e.found) {
         out.status = Status::QuoteNotFound;
-        out.reason = "The quote isn't in the document.".into();
+        out.reason = if quote::too_short(&e.quote) {
+            "The quote is too short to show anything. Quote at least three words."
+        } else {
+            "The quote isn't in the document."
+        }
+        .into();
         return (out, Usage::default());
     }
     // On a second try most claims come back unchanged. The checker already
@@ -194,12 +249,13 @@ pub async fn check_claim(
     }) {
         out.status = c.status;
         out.reason = c.reason.clone();
+        tracing::debug!("claim unchanged, keeping its verdict");
         return (out, Usage::default());
     }
-    source += "Passages the claim relies on:\n";
-    for e in &out.evidence {
-        source += &format!("- page {}: \"{}\"\n", e.page, e.quote);
-    }
+    let source = match source_for(lib, &out.evidence) {
+        Ok(s) => s,
+        Err(err) => return unreadable(out, err),
+    };
     let (verdict, usage) = ask(checker, &out.text, &source).await;
     (out.status, out.reason) = match verdict {
         Ok(v) if v.supported => (Status::Verified, v.reason),
@@ -223,7 +279,16 @@ pub async fn check_all(
     let mut usage = Usage::default();
     let claims = results
         .into_iter()
-        .map(|(c, u)| {
+        .enumerate()
+        .map(|(i, (c, u))| {
+            tracing::info!(
+                claim = i + 1,
+                status = ?c.status,
+                quotes = c.evidence.len(),
+                found = c.evidence.iter().filter(|e| e.found).count(),
+                tokens = u.total(),
+                "claim checked"
+            );
             usage += u;
             c
         })
@@ -236,22 +301,23 @@ pub async fn check_summary(
     checker: &dyn Model,
     summary: &str,
     claims: &[CheckedClaim],
-) -> (bool, String, Usage) {
+) -> (Status, String, Usage) {
     let source = claims
         .iter()
         .filter(|c| c.status == Status::Verified)
-        .map(|c| format!("- {}", c.text))
+        .map(|c| format!("- {}", escape(&c.text)))
         .collect::<Vec<_>>()
         .join("\n");
     if source.is_empty() {
         return (
-            false,
+            Status::NotSupported,
             "None of the claims behind this summary were verified.".into(),
             Usage::default(),
         );
     }
     match ask(checker, summary, &source).await {
-        (Ok(v), u) => (v.supported, v.reason, u),
-        (Err(e), u) => (false, e, u),
+        (Ok(v), u) if v.supported => (Status::Verified, v.reason, u),
+        (Ok(v), u) => (Status::NotSupported, v.reason, u),
+        (Err(e), u) => (Status::CheckFailed, e, u),
     }
 }

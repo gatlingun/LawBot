@@ -7,6 +7,8 @@ services:
     environment:
       # Optional. Leave it unset to add a key in Settings instead.
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # See "Logs" in README.md. Never empty, which would hide almost everything.
+      RUST_LOG: ${RUST_LOG:-info,pdf_extract=error,lopdf=error}
     volumes:
       - data:/data
     read_only: true

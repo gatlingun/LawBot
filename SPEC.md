@@ -44,6 +44,10 @@ Limits per run are 20 steps, 600,000 tokens and one retry (`Limits` in `agent.rs
 
 To fit the free tier, checks run two at a time, and a claim that comes back unchanged on the retry keeps its verdict instead of being checked again. "Unchanged" means the same words, quotes and pages. A per-minute limit makes the run wait and show a step. A used-up daily quota ends it with a message.
 
+The checker gets the cited pages, two pages before and one after to show who is speaking, and the page's own words for each quote. Document text is escaped so it can't forge the prompt's tags.
+
+A check that didn't finish never causes a retry, and a retry with no claims never replaces the first draft.
+
 Gemini's replies carry thought signatures that must go back unchanged, so `gemini.rs` returns each reply exactly as it came.
 
 A model that answers in plain text is reminded once, and after that its reply is shown as unchecked.
@@ -54,7 +58,7 @@ A model that answers in plain text is reminded once, and after that its reply is
 | --- | --- |
 | `verified` | Every quote was found and the checker said the pages support the claim |
 | `no_source` | The agent offered no evidence |
-| `quote_not_found` | A quote isn't in the document |
+| `quote_not_found` | A quote isn't in the document, or is under three words |
 | `not_supported` | The quotes are real but the checker said no |
 | `check_failed` | The check didn't finish |
 
@@ -62,7 +66,7 @@ A model that answers in plain text is reminded once, and after that its reply is
 
 - Only `verify.rs` can mark a claim verified. A failed or missing check never counts as a pass.
 - The checker never sees the agent's reasoning.
-- The API key never goes to the browser or the log.
+- The API key never goes to the browser or the log. Neither do questions, file names or document text go to the log.
 - Settings and the empty document pane say that the free tier lets Google use and review what is sent.
 - Only models with a free tier are listed.
 - Document text is untrusted. It goes to models as material and to the page as plain text, never HTML.
@@ -83,6 +87,8 @@ A model that answers in plain text is reminded once, and after that its reply is
 ## Known gaps
 
 - A quote must sit on one page. One that runs across a page break is flagged.
+- Spaces and hyphens in a quote must match the page. If a PDF lost a space, a true quote is flagged.
+- A dissent that began more than two pages before a cited page may not be visible to the checker.
 - PDFs with columns or footnotes may read out of order.
 - Page numbers can only be changed before the first question in a project.
 - The app has not been run against the real Gemini API with a working key yet.

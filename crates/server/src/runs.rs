@@ -4,10 +4,13 @@ use crate::Shared;
 use crate::db::ProjectLibrary;
 use engine::agent::{self, Agent, Event, Limits, Turn};
 use engine::gemini::{Gemini, Notice};
+use engine::verify::Status;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 pub struct Live {
     pub project: i64,
@@ -90,7 +93,18 @@ pub fn start(app: &Shared, s: Start) -> anyhow::Result<i64> {
     });
     app.runs.0.lock().unwrap().insert(id, live.clone());
     let app = app.clone();
-    tokio::spawn(async move {
+    // Everything logged during the run, in the engine too, carries these ids.
+    let span = tracing::info_span!("run", id, project = s.project);
+    let work_span = span.clone();
+    let follow = async move {
+        let began = Instant::now();
+        tracing::info!(
+            model = %s.model,
+            checker = %s.checker,
+            workflow = s.workflow.as_deref().unwrap_or("none"),
+            earlier_answers = turns.len(),
+            "run started"
+        );
         let work = {
             let (app, live) = (app.clone(), live.clone());
             async move {
@@ -127,13 +141,13 @@ pub fn start(app: &Shared, s: Start) -> anyhow::Result<i64> {
             }
         };
         // Its own task, so a bug in a run becomes a failed run.
-        let mut task = tokio::spawn(work);
+        let mut task = tokio::spawn(work.instrument(work_span));
         let (status, last) = tokio::select! {
             r = &mut task => match r {
                 Ok(Ok(answer)) => ("done", Event::Answer { answer }),
                 Ok(Err(e)) => ("failed", Event::Failed { message: e.to_string() }),
                 Err(e) => {
-                    tracing::error!("run {id} crashed: {e}");
+                    tracing::error!("run crashed: {e}");
                     ("failed", Event::Failed { message: "Something broke during this run. The log has details.".into() })
                 }
             },
@@ -142,13 +156,49 @@ pub fn start(app: &Shared, s: Start) -> anyhow::Result<i64> {
                 ("stopped", Event::Stopped)
             }
         };
+        log_end(&live, status, &last, began);
         live.push(last);
         let saved = serde_json::to_string(&*live.events.lock().unwrap()).expect("events serialize");
         if let Err(e) = app.db.finish_run(id, status, &saved) {
-            tracing::error!("saving run {id} failed: {e:#}");
+            tracing::error!("saving the run failed: {e:#}");
         }
         app.runs.0.lock().unwrap().remove(&id);
         live.progress.send_modify(|p| p.1 = true);
-    });
+    };
+    tokio::spawn(follow.instrument(span));
     Ok(id)
+}
+
+fn log_end(live: &Live, status: &str, last: &Event, began: Instant) {
+    let ms = began.elapsed().as_millis() as u64;
+    let tokens = live
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::Usage { total } => Some(*total),
+            _ => None,
+        })
+        .unwrap_or(0);
+    match last {
+        Event::Answer { answer } => tracing::info!(
+            status,
+            ms,
+            tokens,
+            claims = answer.claims.len(),
+            verified = answer
+                .claims
+                .iter()
+                .filter(|c| c.status == Status::Verified)
+                .count(),
+            summary_ok = answer.summary_ok,
+            "run finished"
+        ),
+        Event::Failed { message } => {
+            tracing::warn!(status, ms, tokens, "run finished: {message}")
+        }
+        _ => tracing::info!(status, ms, tokens, "run finished"),
+    }
 }

@@ -44,6 +44,14 @@ async fn main() -> anyhow::Result<()> {
         base_url: env("GEMINI_BASE_URL", engine::gemini::DEFAULT_BASE_URL),
         env_key: Some(env("GEMINI_API_KEY", "")).filter(|k| !k.is_empty()),
     });
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        pack = %app.pack.id,
+        workflows = app.pack.workflows.len(),
+        data = %app.data.display(),
+        key_from_env = app.env_key.is_some(),
+        "starting"
+    );
     let router = api::router(app, &env("WEB_DIR", "web/dist"));
     // Loopback unless told otherwise. The Docker image sets 0.0.0.0 inside the
     // container, and compose publishes the port on 127.0.0.1 only.
@@ -64,6 +72,7 @@ async fn main() -> anyhow::Result<()> {
             }
             #[cfg(not(unix))]
             let _ = ctrl_c.await;
+            tracing::info!("shutting down");
             // Open event streams would hold shutdown forever.
             tokio::spawn(async {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;

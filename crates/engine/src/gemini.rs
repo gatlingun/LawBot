@@ -7,7 +7,7 @@ use crate::model::*;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
 const ATTEMPTS: u64 = 5;
@@ -257,6 +257,7 @@ impl Model for Gemini {
         let mut attempt = 0;
         loop {
             attempt += 1;
+            let began = Instant::now();
             let sent = self
                 .http
                 .post(format!("{}/chat/completions", self.base_url))
@@ -270,7 +271,17 @@ impl Model for Gemini {
                         .json()
                         .await
                         .map_err(|e| ModelError::Network(e.without_url().to_string()))?;
-                    return parse(&v);
+                    let reply = parse(&v)?;
+                    tracing::info!(
+                        model = %self.model,
+                        attempt,
+                        ms = began.elapsed().as_millis() as u64,
+                        input_tokens = reply.usage.input,
+                        output_tokens = reply.usage.output,
+                        stop = ?reply.stop,
+                        "model replied"
+                    );
+                    return Ok(reply);
                 }
                 Ok(res) => {
                     let header = res
@@ -297,9 +308,10 @@ impl Model for Gemini {
             };
             let retry = matches!(error, ModelError::Busy | ModelError::Network(_));
             if !retry || attempt >= ATTEMPTS || wait > LONGEST_WAIT {
+                tracing::warn!(model = %self.model, attempt, "model call failed: {error}");
                 return Err(error);
             }
-            tracing::warn!(attempt, wait, "model call failed, retrying: {error}");
+            tracing::warn!(model = %self.model, attempt, wait, "model call failed, retrying: {error}");
             if let Some(notice) = self.notice.as_ref().filter(|_| wait >= 5) {
                 notice(format!(
                     "Gemini is busy or rate limited. Waiting {wait} seconds"

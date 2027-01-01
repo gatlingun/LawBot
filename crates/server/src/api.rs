@@ -1,7 +1,7 @@
 use crate::runs::{self, Start};
 use crate::{Shared, guard, ingest};
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event as Sse, KeepAlive, Sse as SseBody};
 use axum::response::{IntoResponse, Response};
@@ -14,6 +14,7 @@ use futures::Stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::convert::Infallible;
+use std::time::Instant;
 use tower_http::services::ServeDir;
 
 // Only models with a free tier: https://ai.google.dev/gemini-api/docs/pricing
@@ -76,7 +77,26 @@ pub fn router(app: Shared, web: &str) -> Router {
         .nest("/api", api)
         .fallback_service(ServeDir::new(web))
         .layer(middleware::from_fn(guard::guard))
+        // Outermost, so requests the guard turns away are logged too.
+        .layer(middleware::from_fn(log_request))
         .with_state(app)
+}
+
+/// Logs the path without its query, which can hold a file name.
+async fn log_request(req: Request, next: middleware::Next) -> Response {
+    let (method, path) = (req.method().clone(), req.uri().path().to_string());
+    let began = Instant::now();
+    let res = next.run(req).await;
+    let status = res.status();
+    let ms = began.elapsed().as_millis() as u64;
+    if status.is_client_error() || status.is_server_error() {
+        tracing::warn!(%method, path, status = status.as_u16(), ms, "request failed");
+    } else if method == axum::http::Method::GET {
+        tracing::debug!(%method, path, status = status.as_u16(), ms, "request");
+    } else {
+        tracing::info!(%method, path, status = status.as_u16(), ms, "request");
+    }
+    res
 }
 
 fn key_path(app: &Shared) -> std::path::PathBuf {
@@ -134,6 +154,7 @@ async fn set_key(State(app): State<Shared>, Json(b): Json<KeyBody>) -> Res {
             })
         })?;
     write_private(&key_path(&app), k).map_err(anyhow::Error::from)?;
+    tracing::info!("API key saved");
     Ok(Json(json!({})))
 }
 
@@ -165,6 +186,7 @@ async fn set_model(State(app): State<Shared>, Json(b): Json<ModelBody>) -> Res {
         return Err(bad("That model isn't available."));
     }
     app.db.set_setting("model", &b.model)?;
+    tracing::info!(model = %b.model, "model changed");
     Ok(Json(json!({})))
 }
 
@@ -220,12 +242,25 @@ async fn upload(
         .take(200)
         .collect();
     let file = name.clone();
+    let (bytes, began) = (body.len(), Instant::now());
     let pages = tokio::task::spawn_blocking(move || ingest::pages(&file, body.to_vec()))
         .await
         .map_err(anyhow::Error::from)?
-        .map_err(bad)?;
+        .map_err(|e| {
+            tracing::warn!(project = id, bytes, "import failed: {e}");
+            bad(e)
+        })?;
     let blank = pages.iter().filter(|p| p.trim().is_empty()).count();
     let doc = app.db.add_document(id, &name, &pages)?;
+    tracing::info!(
+        project = id,
+        document = doc,
+        bytes,
+        pages = pages.len(),
+        blank,
+        ms = began.elapsed().as_millis() as u64,
+        "document imported"
+    );
     Ok(Json(json!({"id": doc, "blank_pages": blank})))
 }
 

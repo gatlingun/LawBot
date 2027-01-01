@@ -6,6 +6,7 @@ use crate::pack::Pack;
 use crate::verify::{self, CheckedClaim, Claim, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -76,7 +77,7 @@ How to work:
 What to submit:
 - answer: a direct reply in one to three sentences. It may only say what your claims support.
 - claims: every factual statement behind the answer, one idea each, in your own words.
-- evidence: for each claim, one or more short quotes copied exactly from a single page, with no ellipses or edits.
+- evidence: for each claim, one or more short quotes of at least three words, copied exactly from a single page, with no ellipses or edits.
 - section: a heading that groups claims, or an empty string when headings add nothing.
 
 Each claim is checked. Code looks for the quotes, and a separate model reads the page and judges whether it supports the claim. If something you believe has no support in the documents, submit it with an empty evidence list so it is flagged. Never attach a quote that doesn't support the claim.
@@ -251,19 +252,26 @@ impl Agent<'_> {
         }
     }
 
-    async fn check(&self, mut s: Submission, draft: Option<&Answer>, usage: &mut Usage) -> Answer {
+    /// The checked answer, and what to send back for another try, if anything.
+    async fn check(
+        &self,
+        mut s: Submission,
+        draft: Option<&Answer>,
+        usage: &mut Usage,
+    ) -> (Answer, String) {
         let earlier = draft.map_or(&[][..], |d| &d.claims);
         // Keep each section together, in the order sections first appear.
         let order: Vec<String> = s.claims.iter().map(|c| c.section.clone()).collect();
         s.claims
             .sort_by_key(|c| order.iter().position(|o| *o == c.section));
         if s.claims.is_empty() {
-            return Answer {
+            let answer = Answer {
                 summary: s.answer,
                 summary_ok: false,
                 summary_reason: "This reply makes no claims that were checked.".into(),
                 claims: vec![],
             };
+            return (answer, String::new());
         }
         let n = s.claims.len();
         self.step(
@@ -272,20 +280,23 @@ impl Agent<'_> {
         );
         let (claims, u) = verify::check_all(self.library, self.checker, s.claims, earlier).await;
         *usage += u;
-        let (summary_ok, summary_reason, u) =
+        let (summary, summary_reason, u) =
             verify::check_summary(self.checker, &s.answer, &claims).await;
         *usage += u;
+        tracing::info!(status = ?summary, tokens = u.total(), "summary checked");
         let ok = claims
             .iter()
             .filter(|c| c.status == Status::Verified)
             .count();
         self.step("check", format!("{ok} of {n} verified"));
-        Answer {
+        let answer = Answer {
             summary: s.answer,
-            summary_ok,
+            summary_ok: summary == Status::Verified,
             summary_reason,
             claims,
-        }
+        };
+        let todo = to_fix(&answer, summary);
+        (answer, todo)
     }
 
     pub async fn run(
@@ -315,6 +326,7 @@ impl Agent<'_> {
         let mut nudged = false;
 
         for step in 1..=self.limits.max_steps {
+            tracing::debug!(step, messages = messages.len(), "asking the model");
             let req = Request {
                 system: system.clone(),
                 messages: messages.clone(),
@@ -327,6 +339,7 @@ impl Agent<'_> {
                 // A checked draft is worth more than an error.
                 Err(e) => match draft {
                     Some(d) => {
+                        tracing::warn!(step, "kept the first draft: {e}");
                         self.step("note", format!("Kept the first draft. {e}"));
                         return Ok(d);
                     }
@@ -386,6 +399,7 @@ impl Agent<'_> {
                     });
                 }
                 nudged = true;
+                tracing::info!(step, "plain text reply, reminding the model to submit");
                 messages.push(Message::user("Finish by calling submit_answer. Text outside that tool doesn't reach the user."));
                 continue;
             }
@@ -395,19 +409,32 @@ impl Agent<'_> {
 
             let mut results = vec![];
             for (id, name, input) in calls {
+                let began = Instant::now();
                 let result = if name == "submit_answer" {
                     match serde_json::from_value::<Submission>(input) {
                         Err(e) => Err(format!("Bad input: {e}")),
                         Ok(s) => {
-                            let answer = self.check(s, draft.as_ref(), &mut usage).await;
+                            // Claims that failed are shown, so a retry that
+                            // drops every claim can't replace the draft.
+                            if s.claims.is_empty()
+                                && let Some(d) = draft
+                            {
+                                tracing::info!(
+                                    step,
+                                    "kept the first draft: the retry had no claims"
+                                );
+                                self.step("note", "Kept the first draft. The second had no claims");
+                                return Ok(d);
+                            }
+                            let (answer, todo) = self.check(s, draft.as_ref(), &mut usage).await;
                             (self.emit)(Event::Usage {
                                 total: usage.total(),
                             });
-                            let todo = to_fix(&answer);
                             if todo.is_empty() || revisions == 0 {
                                 return Ok(answer);
                             }
                             revisions -= 1;
+                            tracing::info!(step, "sending failed checks back for another try");
                             draft = Some(answer);
                             self.step("fix", "Going back to fix what failed");
                             Ok(todo)
@@ -416,6 +443,15 @@ impl Agent<'_> {
                 } else {
                     self.run_tool(&name, &input)
                 };
+                // The error can quote the model's input, so only its presence is logged.
+                tracing::info!(
+                    step,
+                    tool = ?name,
+                    ok = result.is_ok(),
+                    chars = result.as_ref().map_or(0, String::len),
+                    ms = began.elapsed().as_millis() as u64,
+                    "tool finished"
+                );
                 results.push(match result {
                     Ok(content) => Block::ToolResult {
                         id,
@@ -431,6 +467,9 @@ impl Agent<'_> {
             }
 
             let out_of_tokens = usage.total() >= self.limits.max_tokens;
+            if out_of_tokens {
+                tracing::warn!(step, tokens = usage.total(), "token limit reached");
+            }
             if out_of_tokens && let Some(d) = draft {
                 self.step(
                     "note",
@@ -461,16 +500,16 @@ impl Agent<'_> {
 }
 
 /// What to send back for another try. Claims offered without evidence were
-/// flagged on purpose, so they don't count.
-fn to_fix(a: &Answer) -> String {
+/// flagged on purpose, so they don't count. Nor does a check that didn't
+/// finish, for a claim or the summary: the agent can't fix that.
+fn to_fix(a: &Answer, summary: Status) -> String {
     let mut lines: Vec<String> = a
         .claims
         .iter()
         .filter(|c| matches!(c.status, Status::QuoteNotFound | Status::NotSupported))
         .map(|c| format!("- \"{}\": {}", c.text, c.reason))
         .collect();
-    if !a.claims.is_empty()
-        && !a.summary_ok
+    if summary == Status::NotSupported
         && (!lines.is_empty() || a.claims.iter().any(|c| c.status == Status::Verified))
     {
         lines.push(format!("- The answer itself: {}", a.summary_reason));
